@@ -765,6 +765,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:50%;bac
     <button class="rtab active" id="money-tab-expense" onclick="setMoneySub('expense')">記帳</button>
     <button class="rtab" id="money-tab-analysis" onclick="setMoneySub('analysis')">收支分析</button>
     <button class="rtab" id="money-tab-asset" onclick="setMoneySub('asset')">資產配置</button>
+    <button class="rtab" style="margin-left:auto" onclick="openMoneyExport()" aria-label="匯出記帳資料">匯出</button>
   </div>
   <!-- 記帳檢視 -->
   <div id="money-expense-view">
@@ -1573,6 +1574,38 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:50%;bac
 </div>
 
 <!-- 個案紀錄匯出（依日期 / 勾選紀錄 → 文字檔） -->
+<div class="modal-overlay" id="modal-money-export">
+  <div class="modal">
+    <div class="modal-title">匯出記帳資料 <button class="modal-close" onclick="closeModal('money-export')">×</button></div>
+    <div class="chip-row" style="margin-bottom:12px">
+      <button class="chip active" id="mex-t-expense" onclick="mexSetType('expense')">收支明細</button>
+      <button class="chip" id="mex-t-asset" onclick="mexSetType('asset')">資產歷史</button>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
+      <button class="btn btn-ghost btn-sm" onclick="mexRange('month')">目前月份</button>
+      <button class="btn btn-ghost btn-sm" onclick="mexRange(30)">近 30 天</button>
+      <button class="btn btn-ghost btn-sm" onclick="mexRange(90)">近 90 天</button>
+      <button class="btn btn-ghost btn-sm" onclick="mexRange('year')">今年</button>
+      <button class="btn btn-ghost btn-sm" onclick="mexRange('all')">全部</button>
+    </div>
+    <div style="display:flex;gap:8px">
+      <div class="field" style="flex:1"><label>開始日期</label><input type="date" id="mex-from" onchange="mexPreview()"></div>
+      <div class="field" style="flex:1"><label>結束日期</label><input type="date" id="mex-to" onchange="mexPreview()"></div>
+    </div>
+    <div style="font-size:11.5px;color:var(--text-3);margin:-6px 0 12px">日期留空＝不限</div>
+    <div class="field" id="mex-expense-opts"><label>內容</label>
+      <select id="mex-filter" onchange="mexPreview()"><option value="all">收入與支出</option><option value="expense">只匯出支出</option><option value="income">只匯出收入</option></select>
+    </div>
+    <div id="mex-preview" style="font-size:13px;color:var(--text-2);background:var(--bg);border-radius:var(--radius-sm);padding:10px 12px;margin-bottom:14px"></div>
+    <button class="btn btn-primary btn-full" onclick="mexExport('csv')">下載 CSV（Excel／試算表）</button>
+    <div style="display:flex;gap:8px;margin-top:8px">
+      <button class="btn btn-ghost" style="flex:1;justify-content:center" onclick="mexExport('txt')">下載文字檔</button>
+      <button class="btn btn-ghost" style="flex:1;justify-content:center" onclick="mexExport('copy')">複製文字</button>
+    </div>
+    <div style="font-size:11.5px;color:var(--text-3);margin-top:10px;line-height:1.6">CSV 以 UTF-8 編碼，Excel 與 Google 試算表可直接開啟中文。文字檔／複製的內容含分類統計，方便貼給 AI 整理。</div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="modal-case-export">
   <div class="modal">
     <div class="modal-title">匯出個案紀錄 <button class="modal-close" onclick="closeModal('case-export')">×</button></div>
@@ -5200,6 +5233,116 @@ function copyPlainText(text){
   document.body.appendChild(ta);ta.focus();ta.select();
   try{document.execCommand('copy');}catch(e){}
   document.body.removeChild(ta);
+}
+// ── 記帳資料匯出（收支明細／資產歷史）──────────────────────
+var _mexType='expense';
+function downloadBlob(filename,text,mime){
+  var blob=new Blob([text],{type:mime||'text/plain;charset=utf-8'});
+  var url=URL.createObjectURL(blob);
+  var a=document.createElement('a');a.href=url;a.download=filename;
+  document.body.appendChild(a);a.click();
+  setTimeout(function(){document.body.removeChild(a);URL.revokeObjectURL(url);},100);
+}
+function csvCell(v,isText){
+  v=(v===null||v===undefined)?'':String(v);
+  if(isText&&/^[=+\-@\t\r]/.test(v))v="'"+v; // 避免試算表把備註當成公式執行
+  if(/[",\n\r]/.test(v))v='"'+v.replace(/"/g,'""')+'"';
+  return v;
+}
+function openMoneyExport(){
+  mexSetType(moneySub==='asset'?'asset':'expense',true);
+  openModal('money-export');
+}
+function mexSetType(t,init){
+  _mexType=t;
+  document.getElementById('mex-t-expense').classList.toggle('active',t==='expense');
+  document.getElementById('mex-t-asset').classList.toggle('active',t==='asset');
+  document.getElementById('mex-expense-opts').style.display=t==='expense'?'':'none';
+  if(init)mexRange(t==='expense'?'month':'all');else mexPreview();
+}
+function mexRange(k){
+  var f='',t='';
+  if(k==='month'){var d=new Date(moneyMonth+'-01T00:00:00');f=moneyMonth+'-01';t=localYMD(new Date(d.getFullYear(),d.getMonth()+1,0));}
+  else if(k==='year'){f=today().slice(0,4)+'-01-01';t=today().slice(0,4)+'-12-31';}
+  else if(k==='all'){f='';t='';}
+  else{var x=new Date();x.setDate(x.getDate()-(k-1));f=localYMD(x);t=today();}
+  document.getElementById('mex-from').value=f;document.getElementById('mex-to').value=t;
+  mexPreview();
+}
+function mexRows(){
+  var from=document.getElementById('mex-from').value,to=document.getElementById('mex-to').value;
+  function inRange(d){d=d||'';return !(from&&d<from)&&!(to&&d>to);}
+  if(_mexType==='asset')return assetHistory.filter(function(x){return inRange(x.date);}).sort(function(a,b){return a.date<b.date?-1:a.date>b.date?1:0;});
+  var f=document.getElementById('mex-filter').value;
+  return expenses.filter(function(e){
+    if(!inRange(e.date))return false;
+    if(f==='expense'&&e.type==='income')return false;
+    if(f==='income'&&e.type!=='income')return false;
+    return true;
+  }).sort(function(a,b){return a.date<b.date?-1:a.date>b.date?1:(a.id>b.id?1:-1);});
+}
+function mexPreview(){
+  var rows=mexRows(),el=document.getElementById('mex-preview');
+  if(_mexType==='asset'){
+    el.innerHTML=rows.length?'共 <b>'+rows.length+'</b> 筆資產快照　最新總資產 <b>$'+fmtMoney(_assetSnapTotal(rows[rows.length-1]))+'</b>':'這個範圍沒有資產歷史紀錄';
+    return;
+  }
+  var inc=0,exp=0;rows.forEach(function(e){if(e.type==='income')inc+=e.amount;else exp+=e.amount;});
+  el.innerHTML=rows.length?'共 <b>'+rows.length+'</b> 筆　支出 <b>$'+fmtMoney(exp)+'</b>　收入 <b>$'+fmtMoney(inc)+'</b>':'這個範圍沒有記帳紀錄';
+}
+function mexRangeLabel(rows){
+  var from=document.getElementById('mex-from').value,to=document.getElementById('mex-to').value;
+  if(!from&&rows.length)from=rows[0].date;
+  if(!to&&rows.length)to=rows[rows.length-1].date;
+  return {from:from||'',to:to||'',text:(from||'最早')+' ～ '+(to||'最新')};
+}
+function mexBuildCsv(rows){
+  var out=[];
+  if(_mexType==='asset'){
+    out.push(['日期','類別','名稱','餘額／市值','累積投入','當日總資產'].join(','));
+    rows.forEach(function(s){
+      var tot=_assetSnapTotal(s);
+      (s.banks||[]).forEach(function(b){out.push([csvCell(s.date),'銀行',csvCell(b.name,true),b.balance||0,'',tot].join(','));});
+      (s.etfs||[]).forEach(function(e){out.push([csvCell(s.date),'ETF',csvCell(e.name,true),e.market||0,e.invested||0,tot].join(','));});
+    });
+  }else{
+    out.push(['日期','類型','類別','金額','備註'].join(','));
+    rows.forEach(function(e){out.push([csvCell(e.date),e.type==='income'?'收入':'支出',csvCell(e.cat,true),e.amount,csvCell(e.note,true)].join(','));});
+  }
+  return '﻿'+out.join('\r\n')+'\r\n';
+}
+function mexBuildText(rows){
+  var rg=mexRangeLabel(rows),L=[];
+  if(_mexType==='asset'){
+    L.push('資產歷史匯出（'+rg.text+'）','共 '+rows.length+' 筆快照','');
+    rows.forEach(function(s){
+      L.push(s.date+'　總資產 $'+fmtMoney(_assetSnapTotal(s)));
+      (s.banks||[]).forEach(function(b){L.push('  銀行｜'+b.name+'：$'+fmtMoney(b.balance||0));});
+      (s.etfs||[]).forEach(function(e){L.push('  ETF｜'+e.name+'：市值 $'+fmtMoney(e.market||0)+'（投入 $'+fmtMoney(e.invested||0)+'）');});
+      L.push('');
+    });
+    return L.join('\n');
+  }
+  var inc=0,exp=0,cat={};
+  rows.forEach(function(e){if(e.type==='income')inc+=e.amount;else{exp+=e.amount;cat[e.cat]=(cat[e.cat]||0)+e.amount;}});
+  L.push('記帳匯出（'+rg.text+'）','共 '+rows.length+' 筆｜支出 $'+fmtMoney(exp)+'｜收入 $'+fmtMoney(inc)+'｜結餘 $'+fmtMoney(inc-exp),'');
+  var cats=Object.keys(cat).sort(function(a,b){return cat[b]-cat[a];});
+  if(cats.length){
+    L.push('【各類別支出】');
+    cats.forEach(function(c){L.push(c+' $'+fmtMoney(cat[c])+'（'+(exp>0?Math.round(cat[c]/exp*100):0)+'%）');});
+    L.push('');
+  }
+  L.push('【明細】');
+  rows.forEach(function(e){L.push(e.date+'　'+(e.type==='income'?'收入':'支出')+'　'+e.cat+'　$'+fmtMoney(e.amount)+(e.note?'　'+e.note:''));});
+  return L.join('\n')+'\n';
+}
+function mexExport(kind){
+  var rows=mexRows();
+  if(!rows.length){showToast('這個範圍沒有資料可匯出');return;}
+  var rg=mexRangeLabel(rows),base=(_mexType==='asset'?'資產歷史_':'記帳_')+rg.from+'_'+rg.to;
+  if(kind==='csv'){downloadBlob(base+'.csv',mexBuildCsv(rows),'text/csv;charset=utf-8');showToast('已下載 '+rows.length+' 筆（CSV）');}
+  else if(kind==='txt'){downloadBlob(base+'.txt',mexBuildText(rows),'text/plain;charset=utf-8');showToast('已下載 '+rows.length+' 筆（文字檔）');}
+  else{copyPlainText(mexBuildText(rows));showToast('已複製 '+rows.length+' 筆');}
 }
 // ── 個案紀錄匯出（依日期 / 勾選紀錄）──────────────────────
 var _cexMode='date';
